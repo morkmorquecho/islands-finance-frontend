@@ -15,6 +15,7 @@ import islandsService from "@/services/islands.service";
 import TelegramConnect from "@/components/TelegramConnect.vue";
 import type { IslandAccount } from "../../types/brand-tints";
 const showTelegram = ref(false);
+const mobileMenuOpen = ref(false);
 type ChartEntry = {
   id: string;
   name: string;
@@ -177,8 +178,16 @@ function closeIntroduction() {
 
 function onIntroductionKeydown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
+  if (mobileMenuOpen.value) {
+    mobileMenuOpen.value = false;
+    return;
+  }
   if (showTelegram.value) closeTelegram();
   else if (showIntroduction.value) closeIntroduction();
+}
+
+function closeMobileMenu() {
+  mobileMenuOpen.value = false;
 }
 
 const chartModules = computed(() =>
@@ -332,28 +341,59 @@ function closeTelegram() {
           Island Finance
         </RouterLink>
 
-         <div class="header-actions">
-           <BuyMeCoffeeBtn />
-            <button class="help-button" type="button" @click="openIntroduction">?</button>
-            <button class="new-module-button" type="button" @click="openModuleForm()">
-              + Archipiélago
-            </button>
+        <div class="header-actions">
+          <BuyMeCoffeeBtn />
+          <button class="help-button" type="button" aria-label="Abrir guía" @click="openIntroduction">?</button>
+          <button class="new-module-button" type="button" @click="openModuleForm()">
+            <span aria-hidden="true">+</span> <span class="new-module-label">Archipiélago</span>
+          </button>
 
+          <RouterLink class="profile-button" :to="{ name: 'settings' }" aria-label="Abrir ajustes">
+            {{ userInitials || "•" }}
+          </RouterLink>
 
-            <RouterLink class="profile-button" :to="{ name: 'settings' }">
-              {{ userInitials || "•" }}
-            </RouterLink>
+          <button
+            class="help-button telegram-button"
+            type="button"
+            aria-label="Conectar Telegram"
+            title="Registra gastos desde Telegram"
+            @click="openTelegram"
+          >
+            <img src="@/assets/telegram.png" alt="" aria-hidden="true" />
+          </button>
 
-            <button
-              class="help-button telegram-button"
-              type="button"
-              aria-label="Conectar Telegram"
-              title="Registra gastos desde Telegram"
-              @click="openTelegram"
+          <button
+            class="mobile-menu-toggle"
+            type="button"
+            :aria-expanded="mobileMenuOpen"
+            aria-controls="mobile-navigation"
+            aria-label="Abrir menú"
+            @click="mobileMenuOpen = !mobileMenuOpen"
+          >
+            <span></span><span></span><span></span>
+          </button>
+
+          <Transition name="mobile-menu">
+            <nav
+              v-if="mobileMenuOpen"
+              id="mobile-navigation"
+              class="mobile-navigation"
+              aria-label="Navegación principal"
             >
-              <img src="@/assets/telegram.png" alt="" aria-hidden="true" />
-            </button>
-          </div>
+              <RouterLink :to="{ name: 'home' }" @click="closeMobileMenu">Inicio</RouterLink>
+              <RouterLink :to="{ name: 'expenses' }" @click="closeMobileMenu">Gastos</RouterLink>
+              <RouterLink :to="{ name: 'goals' }" @click="closeMobileMenu">Metas</RouterLink>
+              <RouterLink :to="{ name: 'settings' }" @click="closeMobileMenu">Ajustes</RouterLink>
+              <div class="mobile-navigation__divider" aria-hidden="true"></div>
+              <button type="button" @click="openIntroduction(); closeMobileMenu()">Cómo funciona</button>
+              <button type="button" @click="openTelegram(); closeMobileMenu()">
+                <img src="@/assets/telegram.png" alt="" aria-hidden="true" />
+                Conectar Telegram
+              </button>
+              <div class="mobile-navigation__coffee"><BuyMeCoffeeBtn /></div>
+            </nav>
+          </Transition>
+        </div>
       </header>
 
       <section id="patrimonio" class="finance-summary" aria-labelledby="page-title">
@@ -573,9 +613,15 @@ function closeTelegram() {
 }
 
 .header-actions {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.mobile-menu-toggle,
+.mobile-navigation {
+  display: none;
 }
 
 .new-module-button,
@@ -896,8 +942,141 @@ function closeTelegram() {
 
 @media (max-width: 760px) {
   .finance-header {
-    width: calc(100% - 32px);
-    padding-top: 18px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    width: 100%;
+    min-height: 66px;
+    padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+    background: linear-gradient(to bottom, color-mix(in oklab, var(--sky-top) 94%, transparent), color-mix(in oklab, var(--sky-top) 76%, transparent));
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+
+  .finance-brand {
+    min-width: 0;
+    gap: 8px;
+    font-size: 16px;
+    white-space: nowrap;
+  }
+
+  .card-icon {
+    width: 25px;
+    height: 25px;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  .header-actions > .help-button,
+  .header-actions > .profile-button,
+  .header-actions > :deep(.bmc-btn) {
+    display: none;
+  }
+
+  .new-module-button {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 23px;
+    line-height: 1;
+  }
+
+  .new-module-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .mobile-menu-toggle {
+    display: grid;
+    place-content: center;
+    gap: 4px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid color-mix(in oklab, var(--foreground) 25%, transparent);
+    border-radius: 50%;
+    color: var(--foreground);
+    background: color-mix(in oklab, var(--label) 55%, transparent);
+    cursor: pointer;
+  }
+
+  .mobile-menu-toggle span {
+    display: block;
+    width: 16px;
+    height: 2px;
+    border-radius: 99px;
+    background: currentColor;
+  }
+
+  .mobile-navigation {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    width: min(280px, calc(100vw - 32px));
+    padding: 8px;
+    border: 1px solid color-mix(in oklab, var(--foreground) 16%, transparent);
+    border-radius: 18px;
+    background: color-mix(in oklab, var(--label) 92%, var(--sky-top));
+    box-shadow: 0 18px 45px rgb(16 57 67 / 22%);
+  }
+
+  .mobile-navigation a,
+  .mobile-navigation button {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 11px;
+    color: var(--label-ink);
+    background: transparent;
+    font: 700 14px var(--font-sans);
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .mobile-navigation a.router-link-exact-active {
+    color: var(--ocean-deep);
+    background: color-mix(in oklab, var(--tag-teal) 16%, transparent);
+  }
+
+  .mobile-navigation button img {
+    width: 19px;
+    height: 19px;
+    margin-right: 9px;
+  }
+
+  .mobile-navigation__divider {
+    height: 1px;
+    margin: 6px 4px;
+    background: color-mix(in oklab, var(--foreground) 13%, transparent);
+  }
+
+  .mobile-navigation__coffee {
+    padding: 8px 4px 4px;
+  }
+
+  .mobile-menu-enter-active,
+  .mobile-menu-leave-active {
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+
+  .mobile-menu-enter-from,
+  .mobile-menu-leave-to {
+    opacity: 0;
+    transform: translateY(-8px) scale(.98);
   }
 
   .finance-summary {
@@ -914,7 +1093,7 @@ function closeTelegram() {
   }
 
   .new-module-button {
-    padding-inline: 11px;
+    padding-inline: 0;
   }
 
   /* Antes, el transform de 7rem heredado de la regla base empujaba el bloque
@@ -926,7 +1105,7 @@ function closeTelegram() {
     grid-template-columns: 1fr;
     width: min(520px, calc(100% - 24px));
     min-height: auto;
-    margin-top: 30rem;
+    margin-top: clamp(12rem, 43vw, 18rem);
     padding: 48px 0 74px;
   }
 
