@@ -6,167 +6,72 @@ import islandsService from '@/services/islands.service'
 const transactions = ref([])
 const islands = ref([])
 const loading = ref(true)
-const loadingMore = ref(false)
 const error = ref('')
-const page = ref(1)
-const hasMore = ref(false)
-const filters = ref({ island: '', category: '', dateStart: '', dateEnd: '', ordering: '-date' })
+const selectedExpense = ref(null)
+const saving = ref(false)
+const deleting = ref(false)
+const formError = ref('')
+const currentMonth = new Date().toISOString().slice(0, 7)
+const filters = ref({ island: '', category: '', month: currentMonth, ordering: '-date' })
 
-const CATEGORY_COLORS = {
-  food: 'category-food',
-  transport: 'category-transport',
-  subscriptions: 'category-subscriptions',
-  housing: 'category-housing',
-  leisure: 'category-leisure',
-  health: 'category-health',
-  clothing: 'category-clothing',
-  travel: 'category-travel',
-  education: 'category-education',
-  finance: 'category-finance',
-  family_events: 'category-family-events',
-  sport: 'category-sport',
-  taxes: 'category-taxes',
-  work: 'category-work',
-  other: 'category-other',
-}
+const CATEGORIES = { food: 'Comida', transport: 'Transporte', subscriptions: 'Suscripciones', housing: 'Vivienda', leisure: 'Ocio', health: 'Salud', clothing: 'Ropa', travel: 'Viajes', education: 'Educación', finance: 'Finanzas', family_events: 'Eventos Familiares', sport: 'Deporte', taxes: 'Impuestos', work: 'Trabajo', other: 'Otro' }
+const CATEGORY_COLORS = { food: '#ffb703', transport: '#219ebc', subscriptions: '#ee6c9d', housing: '#e9c46a', leisure: '#4ecdc4', health: '#52b788', clothing: '#ff8fa3', travel: '#48cae4', education: '#95d5b2', finance: '#90be6d', family_events: '#f4978e', sport: '#ff9f1c', taxes: '#e76f51', work: '#40916c', other: '#cbb994' }
 
-function categoryClass(category) {
-  return CATEGORY_COLORS[category] ?? CATEGORY_COLORS.other
-}
-
-const CATEGORIES = {
-  food: 'Comida',
-  transport: 'Transporte',
-  subscriptions: 'Suscripciones',
-  housing: 'Vivienda',
-  leisure: 'Ocio',
-  health: 'Salud',
-  clothing: 'Ropa',
-  travel: 'Viajes',
-  education: 'Educación',
-  finance: 'Finanzas',
-  family_events: 'Eventos Familiares',
-  sport: 'Deporte',
-  taxes: 'Impuestos',
-  work: 'Trabajo',
-  other: 'Otro',
-}
 const currency = computed(() => islands.value.find((island) => String(island.id) === filters.value.island)?.currency ?? 'MXN')
 const formatAmount = (value) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: currency.value, maximumFractionDigits: 2 }).format(Number(value ?? 0))
 const total = computed(() => transactions.value.reduce((sum, transaction) => sum + Number(transaction.amount ?? 0), 0))
-const average = computed(() => transactions.value.length ? total.value / transactions.value.length : 0)
-const byCategory = computed(() => {
-  const totals = transactions.value.reduce((accumulator, transaction) => {
-    const category = transaction.category || 'other'
-    accumulator[category] = (accumulator[category] ?? 0) + Number(transaction.amount ?? 0)
-    return accumulator
-  }, {})
-  return Object.entries(totals).map(([key, value]) => ({ key, label: CATEGORIES[key] ?? key, value })).sort((a, b) => b.value - a.value)
-})
+const activeWeeks = computed(() => new Set(transactions.value.map((transaction) => weekKey(transaction.date))).size)
+const weeklyAverage = computed(() => activeWeeks.value ? total.value / activeWeeks.value : 0)
+const byCategory = computed(() => Object.entries(transactions.value.reduce((totals, transaction) => { const key = transaction.category || 'other'; totals[key] = (totals[key] ?? 0) + Number(transaction.amount ?? 0); return totals }, {})).map(([key, value]) => ({ key, label: CATEGORIES[key] ?? 'Otro', value, color: CATEGORY_COLORS[key] ?? CATEGORY_COLORS.other })).sort((a, b) => b.value - a.value))
 const maxCategory = computed(() => Math.max(...byCategory.value.map((item) => item.value), 1))
+const chartGradient = computed(() => { if (!total.value) return '#d9e5e4 0 100%'; let position = 0; return byCategory.value.map((item) => { const next = position + (item.value / total.value) * 100; const segment = `${item.color} ${position}% ${next}%`; position = next; return segment }).join(', ') })
 
-function paramsFor(currentPage) {
-  const params = { type: 'expense', page: currentPage, ordering: filters.value.ordering }
-  if (filters.value.island) params.island = filters.value.island
-  if (filters.value.category) params.category = filters.value.category
-  if (filters.value.dateStart) params.date__gte = filters.value.dateStart
-  if (filters.value.dateEnd) params.date__lte = filters.value.dateEnd
-  return params
+function monthBounds(month) { if (!month) return {}; const [year, monthNumber] = month.split('-').map(Number); const lastDay = new Date(year, monthNumber, 0).getDate(); return { date__gte: `${month}-01`, date__lte: `${month}-${String(lastDay).padStart(2, '0')}` } }
+function weekKey(date) { const value = new Date(`${date}T12:00:00`); const day = (value.getDay() + 6) % 7; value.setDate(value.getDate() - day); return value.toISOString().slice(0, 10) }
+function paramsFor(page) { const params = { type: 'expense', page, ordering: filters.value.ordering, ...monthBounds(filters.value.month) }; if (filters.value.island) params.island = filters.value.island; if (filters.value.category) params.category = filters.value.category; return params }
+
+async function loadExpenses() {
+  loading.value = true; error.value = ''
+  const results = []; let page = 1
+  try { while (true) { const data = await transactionsService.list(paramsFor(page)); results.push(...(data.results ?? [])); if (!data.next) break; page += 1 }; transactions.value = results } catch (err) { error.value = err.message ?? 'No fue posible cargar tus gastos.' } finally { loading.value = false }
 }
-
-async function loadExpenses({ reset = false } = {}) {
-  if (reset) { page.value = 1; transactions.value = [] }
-  loadingMore.value = true
-  error.value = ''
-  try {
-    const data = await transactionsService.list(paramsFor(page.value))
-    transactions.value = reset ? (data.results ?? []) : [...transactions.value, ...(data.results ?? [])]
-    hasMore.value = Boolean(data.next)
-  } catch (err) {
-    error.value = err.message ?? 'No fue posible cargar tus gastos.'
-  } finally {
-    loadingMore.value = false
-    loading.value = false
-  }
-}
-
-async function loadMore() { if (hasMore.value && !loadingMore.value) { page.value += 1; await loadExpenses() } }
 async function loadIslands() { try { const data = await islandsService.list(); islands.value = data.results ?? [] } catch { islands.value = [] } }
+function openExpense(transaction) { selectedExpense.value = { ...transaction }; formError.value = '' }
+function closeExpense() { if (!saving.value && !deleting.value) selectedExpense.value = null }
+async function saveExpense() { if (!selectedExpense.value) return; saving.value = true; formError.value = ''; try { await transactionsService.partialUpdate(selectedExpense.value.id, { date: selectedExpense.value.date, amount: selectedExpense.value.amount, category: selectedExpense.value.category, note: selectedExpense.value.note ?? '' }); selectedExpense.value = null; await loadExpenses() } catch (err) { formError.value = err.message ?? 'No fue posible guardar el gasto.' } finally { saving.value = false } }
+async function deleteExpense() { if (!selectedExpense.value || !window.confirm('¿Eliminar este gasto? Esta acción no se puede deshacer.')) return; deleting.value = true; formError.value = ''; try { await transactionsService.destroy(selectedExpense.value.id); selectedExpense.value = null; await loadExpenses() } catch (err) { formError.value = err.message ?? 'No fue posible eliminar el gasto.' } finally { deleting.value = false } }
 
-watch(filters, () => loadExpenses({ reset: true }), { deep: true })
-onMounted(async () => { await Promise.all([loadIslands(), loadExpenses({ reset: true })]) })
+watch(filters, loadExpenses, { deep: true })
+onMounted(async () => { await loadIslands(); await loadExpenses() })
 </script>
 
 <template>
   <main class="expenses-page">
-    <header class="expenses-header">
-      <RouterLink :to="{ name: 'settings' }">← Ajustes</RouterLink>
-      <div><p>Tu actividad financiera</p><h1>Gastos bajo la lupa</h1></div>
-    </header>
-
+    <header class="expenses-header"><RouterLink :to="{ name: 'settings' }">← Ajustes</RouterLink><div><p>Tu actividad financiera</p><h1>Gastos bajo la lupa</h1></div></header>
     <section class="expense-filters" aria-label="Filtros de gastos">
-      <select v-model="filters.island"><option value="">Todas las islas</option><option v-for="island in islands" :key="island.id" :value="String(island.id)">{{ island.name }}</option></select>
-      <select v-model="filters.category"><option value="">Todas las categorías</option><option v-for="(label, key) in CATEGORIES" :key="key" :value="key">{{ label }}</option></select>
-      <input v-model="filters.dateStart" type="date" aria-label="Desde" /><input v-model="filters.dateEnd" type="date" aria-label="Hasta" />
-      <select v-model="filters.ordering"><option value="-date">Más recientes</option><option value="date">Más antiguos</option><option value="-created_at">Últimos registrados</option></select>
+      <label><span>Mes</span><input v-model="filters.month" type="month" aria-label="Filtrar por mes" /></label>
+      <label><span>Isla</span><select v-model="filters.island"><option value="">Todas las islas</option><option v-for="island in islands" :key="island.id" :value="String(island.id)">{{ island.name }}</option></select></label>
+      <label><span>Categoría</span><select v-model="filters.category"><option value="">Todas las categorías</option><option v-for="(label, key) in CATEGORIES" :key="key" :value="key">{{ label }}</option></select></label>
+      <label><span>Orden</span><select v-model="filters.ordering"><option value="-date">Más recientes</option><option value="date">Más antiguos</option><option value="-created_at">Últimos registrados</option></select></label>
+      <button v-if="filters.month" class="clear-month" type="button" @click="filters.month = ''">Ver todos los meses</button>
     </section>
-
-    <p v-if="error" class="expenses-error">{{ error }}</p>
-    <p v-else-if="loading" class="expenses-state">Cargando tus gastos…</p>
+    <p v-if="error" class="expenses-error">{{ error }}</p><p v-else-if="loading" class="expenses-state">Cargando todos tus gastos…</p>
     <template v-else>
-      <section class="expense-stats" aria-label="Resumen de gastos">
-        <article><span>Gasto total</span><strong>{{ formatAmount(total) }}</strong><small>{{ transactions.length }} movimientos visibles</small></article>
-        <article><span>Gasto promedio</span><strong>{{ formatAmount(average) }}</strong><small>por movimiento</small></article>
-        <article><span>Principal categoría</span><strong>{{ byCategory[0]?.label ?? '—' }}</strong><small>{{ byCategory[0] ? formatAmount(byCategory[0].value) : 'Sin gastos' }}</small></article>
-      </section>
-
-      <section class="expense-grid">
-        <article class="expense-card expense-chart"><h2>Distribución por categoría</h2><div v-if="byCategory.length" class="bars"><div v-for="item in byCategory" :key="item.key" class="bar-row"><span>{{ item.label }}</span><div><i :style="{ width: `${(item.value / maxCategory) * 100}%` }" /></div><b>{{ formatAmount(item.value) }}</b></div></div><p v-else class="expenses-state">No hay datos para este periodo.</p></article>
-        <article class="expense-card"><h2>Movimientos</h2><div class="expense-table-wrap"><table><thead><tr><th>Fecha</th><th>Categoría</th><th>Nota</th><th>Monto</th></tr></thead><tbody><tr v-for="transaction in transactions" :key="transaction.id"><td>{{ transaction.date }}</td><td>  
-          <span
-            class="category-pill"
-            :class="categoryClass(transaction.category)"
-          >
-            {{ CATEGORIES[transaction.category] ?? 'Otro' }}
-          </span>
-        </td><td>{{ transaction.note || '—' }}</td><td>{{ formatAmount(transaction.amount) }}</td></tr><tr v-if="!transactions.length"><td colspan="4">No hay gastos con estos filtros.</td></tr></tbody></table></div><button v-if="hasMore" class="more-button" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? 'Cargando…' : 'Ver más gastos' }}</button></article>
-      </section>
+      <section class="expense-stats" aria-label="Resumen de gastos"><article><span>Gasto total</span><strong>{{ formatAmount(total) }}</strong><small>{{ transactions.length }} movimientos</small></article><article><span>Promedio semanal</span><strong>{{ formatAmount(weeklyAverage) }}</strong><small>por semana con actividad</small></article><article><span>Principal categoría</span><strong>{{ byCategory[0]?.label ?? '—' }}</strong><small>{{ byCategory[0] ? formatAmount(byCategory[0].value) : 'Sin gastos' }}</small></article></section>
+      <section class="expense-card movements-card" aria-label="Todos los gastos filtrados"><div class="section-heading"><div><h2>Todos los gastos</h2><p>Selecciona un gasto para modificarlo o eliminarlo.</p></div><span>{{ transactions.length }}</span></div><div class="expense-table-wrap"><table><thead><tr><th>Fecha</th><th>Categoría</th><th>Nota</th><th>Monto</th></tr></thead><tbody><tr v-for="transaction in transactions" :key="transaction.id" tabindex="0" role="button" :aria-label="`Abrir gasto de ${formatAmount(transaction.amount)}`" @click="openExpense(transaction)" @keydown.enter.prevent="openExpense(transaction)" @keydown.space.prevent="openExpense(transaction)"><td>{{ transaction.date }}</td><td><span class="category-pill" :style="{ '--category-color': CATEGORY_COLORS[transaction.category] ?? CATEGORY_COLORS.other }">{{ CATEGORIES[transaction.category] ?? 'Otro' }}</span></td><td>{{ transaction.note || '—' }}</td><td>{{ formatAmount(transaction.amount) }}</td></tr><tr v-if="!transactions.length"><td colspan="4">No hay gastos con estos filtros.</td></tr></tbody></table></div></section>
+      <section class="expense-card expense-chart" aria-label="Gráfica de gastos por categoría"><div><h2>Gastos por categoría</h2><p>La gráfica se actualiza con el mes y filtros seleccionados.</p></div><div v-if="byCategory.length" class="chart-content"><div class="donut" :style="{ background: `conic-gradient(${chartGradient})` }" role="img" :aria-label="`Distribución de ${byCategory.length} categorías`"><div><strong>{{ formatAmount(total) }}</strong><span>Total</span></div></div><div class="category-breakdown"><div v-for="item in byCategory" :key="item.key" class="bar-row"><span><i :style="{ background: item.color }" />{{ item.label }}</span><div><b :style="{ width: `${(item.value / maxCategory) * 100}%`, background: item.color }" /></div><strong>{{ formatAmount(item.value) }}</strong></div></div></div><p v-else class="expenses-state">No hay datos para este periodo.</p></section>
     </template>
+    <div v-if="selectedExpense" class="expense-modal-backdrop" @click.self="closeExpense"><form class="expense-modal" @submit.prevent="saveExpense"><div class="modal-heading"><div><p>Gasto seleccionado</p><h2>Actualizar gasto</h2></div><button type="button" aria-label="Cerrar" @click="closeExpense">×</button></div><label><span>Fecha</span><input v-model="selectedExpense.date" type="date" required /></label><label><span>Monto</span><input v-model="selectedExpense.amount" type="number" min="0.01" step="0.01" required /></label><label><span>Categoría</span><select v-model="selectedExpense.category" required><option v-for="(label, key) in CATEGORIES" :key="key" :value="key">{{ label }}</option></select></label><label class="modal-note"><span>Nota</span><input v-model="selectedExpense.note" type="text" maxlength="255" /></label><p v-if="formError" class="expenses-error">{{ formError }}</p><div class="modal-actions"><button class="delete-button" type="button" :disabled="saving || deleting" @click="deleteExpense">{{ deleting ? 'Eliminando…' : 'Eliminar gasto' }}</button><button type="button" class="secondary-button" :disabled="saving || deleting" @click="closeExpense">Cancelar</button><button type="submit" :disabled="saving || deleting">{{ saving ? 'Guardando…' : 'Guardar cambios' }}</button></div></form></div>
   </main>
 </template>
 
 <style scoped>
-.expenses-page { min-height: 100vh; padding: 46px clamp(18px, 5vw, 72px) 80px; color: var(--foreground); background: linear-gradient(160deg, var(--sky-top), var(--background) 45%, color-mix(in oklab, var(--reef) 32%, var(--background))); }
-.expenses-header { display: flex; flex-direction: column; gap: 18px; max-width: 1180px; margin: 0 auto 26px; }.expenses-header a { width: fit-content; color: var(--label-ink); font-size: 13px; font-weight: 700; text-decoration: none; }.expenses-header p { margin: 0 0 6px; color: var(--ocean-deep); font-size: 13px; font-weight: 700; }.expenses-header h1 { margin: 0; font-family: var(--font-display); font-size: clamp(34px, 6vw, 58px); letter-spacing: -.04em; }
-.expense-filters, .expense-stats, .expense-grid { max-width: 1180px; margin-inline: auto; }.expense-filters { display: grid; grid-template-columns: 1.4fr 1fr repeat(2, 1fr) 1fr; gap: 10px; margin-bottom: 20px; padding: 14px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 15%, transparent); border-radius: 17px; background: color-mix(in oklab, var(--label) 72%, transparent); }.expense-filters select, .expense-filters input { min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 18%, transparent); border-radius: 10px; color: var(--label-ink); background: var(--label); font: inherit; font-size: 13px; }
-.expense-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 18px; }.expense-stats article, .expense-card { border: 1px solid color-mix(in oklab, var(--ocean-deep) 15%, transparent); border-radius: 20px; background: color-mix(in oklab, var(--label) 80%, transparent); box-shadow: 0 12px 30px color-mix(in oklab, var(--ocean-deep) 8%, transparent); }.expense-stats article { display: flex; flex-direction: column; gap: 5px; padding: 20px; }.expense-stats span, .expense-stats small { color: color-mix(in oklab, var(--label-ink) 70%, transparent); font-size: 12px; }.expense-stats strong { font-family: var(--font-display); font-size: 27px; }
-.expense-grid { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.6fr); gap: 18px; }.expense-card { padding: 20px; }.expense-card h2 { margin: 0 0 18px; font-family: var(--font-display); font-size: 22px; }.bars { display: flex; flex-direction: column; gap: 14px; }.bar-row { display: grid; grid-template-columns: 90px minmax(40px, 1fr) auto; align-items: center; gap: 9px; font-size: 12px; }.bar-row > div { height: 9px; overflow: hidden; border-radius: 99px; background: color-mix(in oklab, var(--ocean-deep) 12%, transparent); }.bar-row i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2a9d8f, #ffb703); }.bar-row b { font-size: 11px; white-space: nowrap; }
-.expense-table-wrap { overflow-x: auto; }table { width: 100%; border-collapse: collapse; font-size: 13px; }th { color: color-mix(in oklab, var(--label-ink) 68%, transparent); font-size: 11px; text-align: left; text-transform: uppercase; }th, td { padding: 11px 8px; border-bottom: 1px solid color-mix(in oklab, var(--ocean-deep) 11%, transparent); }td:last-child { font-weight: 700; white-space: nowrap; }
-.category-pill {
-  display: inline-block;
-  padding: 4px 8px;
-  border-radius: 999px;
-  color: #17202a;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-@media (max-width: 860px) { .expense-filters { grid-template-columns: repeat(2, 1fr); }.expense-stats, .expense-grid { grid-template-columns: 1fr; } }
-@media (max-width: 480px) { .expense-filters { grid-template-columns: 1fr; }.expenses-page { padding-inline: 14px; }.expense-stats strong { font-size: 23px; } }
-
-.category-food { background: #ffb703; }
-.category-transport { background: #219ebc; }
-.category-subscriptions { background: #ee6c9d; }
-.category-housing { background: #e9c46a; }
-.category-leisure { background: #4ecdc4; }
-.category-health { background: #52b788; }
-.category-clothing { background: #ff8fa3; }
-.category-travel { background: #48cae4; }
-.category-education { background: #95d5b2; }
-.category-finance { background: #90be6d; }
-.category-family-events { background: #f4978e; }
-.category-sport { background: #ff9f1c; }
-.category-taxes { background: #e76f51; }
-.category-work { background: #40916c; }
-.category-other { background: #cbb994; }
+.expenses-page { min-height: 100vh; padding: 46px clamp(18px, 5vw, 72px) 80px; color: var(--foreground); background: linear-gradient(160deg, var(--sky-top), var(--background) 45%, color-mix(in oklab, var(--reef) 32%, var(--background))); }.expenses-header, .expense-filters, .expense-stats, .expense-card { max-width: 1180px; margin-inline: auto; }.expenses-header { display: flex; flex-direction: column; gap: 18px; margin-bottom: 26px; }.expenses-header a { width: fit-content; color: var(--label-ink); font-size: 13px; font-weight: 700; text-decoration: none; }.expenses-header p, .expense-chart p, .section-heading p, .modal-heading p { margin: 0 0 6px; color: var(--ocean-deep); font-size: 13px; font-weight: 700; }.expenses-header h1 { margin: 0; font-family: var(--font-display); font-size: clamp(34px, 6vw, 58px); letter-spacing: -.04em; }
+.expense-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; margin-bottom: 20px; padding: 14px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 15%, transparent); border-radius: 17px; background: color-mix(in oklab, var(--label) 72%, transparent); }.expense-filters label, .expense-modal label { display: flex; flex-direction: column; gap: 4px; }.expense-filters label span, .expense-modal label span { color: color-mix(in oklab, var(--label-ink) 74%, transparent); font-size: 11px; font-weight: 700; }.expense-filters select, .expense-filters input, .expense-modal input, .expense-modal select { min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 18%, transparent); border-radius: 10px; color: var(--label-ink); background: var(--label); font: inherit; font-size: 13px; }.clear-month { align-self: end; min-height: 40px; padding: 0 12px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 24%, transparent); border-radius: 10px; color: var(--ocean-deep); background: transparent; font: 700 12px var(--font-sans); cursor: pointer; }
+.expense-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 18px; }.expense-stats article, .expense-card { border: 1px solid color-mix(in oklab, var(--ocean-deep) 15%, transparent); border-radius: 20px; background: color-mix(in oklab, var(--label) 80%, transparent); box-shadow: 0 12px 30px color-mix(in oklab, var(--ocean-deep) 8%, transparent); }.expense-stats article { display: flex; flex-direction: column; gap: 5px; padding: 20px; }.expense-stats span, .expense-stats small { color: color-mix(in oklab, var(--label-ink) 70%, transparent); font-size: 12px; }.expense-stats strong { font-family: var(--font-display); font-size: 27px; }.expense-card { padding: 20px; margin-bottom: 18px; }.section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }.section-heading h2, .expense-chart h2, .expense-modal h2 { margin: 0; font-family: var(--font-display); font-size: 22px; }.section-heading > span { display: grid; place-items: center; min-width: 28px; height: 28px; border-radius: 50%; color: var(--label); background: var(--ocean-deep); font-size: 12px; font-weight: 800; }
+.expense-table-wrap { overflow-x: auto; margin-top: 14px; }table { width: 100%; border-collapse: collapse; font-size: 13px; }th { color: color-mix(in oklab, var(--label-ink) 68%, transparent); font-size: 11px; text-align: left; text-transform: uppercase; }th, td { padding: 12px 8px; border-bottom: 1px solid color-mix(in oklab, var(--ocean-deep) 11%, transparent); }tbody tr:not(:last-child) { cursor: pointer; }tbody tr:not(:last-child):hover, tbody tr:not(:last-child):focus { outline: none; background: color-mix(in oklab, var(--sky-top) 22%, var(--label)); }td:last-child { font-weight: 700; white-space: nowrap; }.category-pill { display: inline-block; padding: 4px 8px; border-radius: 999px; color: #17202a; background: var(--category-color); font-size: 11px; font-weight: 700; }
+.expense-chart > div:first-child { margin-bottom: 18px; }.chart-content { display: grid; grid-template-columns: minmax(180px, .55fr) minmax(0, 1.45fr); align-items: center; gap: 30px; }.donut { display: grid; place-items: center; width: min(100%, 220px); aspect-ratio: 1; margin-inline: auto; border-radius: 50%; }.donut > div { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 62%; aspect-ratio: 1; border-radius: 50%; background: var(--label); text-align: center; }.donut strong { font-size: 15px; }.donut span { color: color-mix(in oklab, var(--label-ink) 65%, transparent); font-size: 11px; }.category-breakdown { display: flex; flex-direction: column; gap: 12px; }.bar-row { display: grid; grid-template-columns: minmax(92px, .8fr) minmax(50px, 1fr) auto; align-items: center; gap: 9px; font-size: 12px; }.bar-row span { display: flex; align-items: center; gap: 6px; }.bar-row i { width: 9px; height: 9px; border-radius: 50%; }.bar-row > div { height: 8px; overflow: hidden; border-radius: 99px; background: color-mix(in oklab, var(--ocean-deep) 12%, transparent); }.bar-row b { display: block; height: 100%; border-radius: inherit; }.bar-row strong { font-size: 11px; white-space: nowrap; }
+.expenses-state, .expenses-error { max-width: 1180px; margin: 20px auto; padding: 16px; border-radius: 12px; text-align: center; }.expenses-state { color: color-mix(in oklab, var(--label-ink) 70%, transparent); background: color-mix(in oklab, var(--label) 76%, transparent); }.expenses-error { color: #a13d30; background: color-mix(in oklab, #d0463a 11%, var(--label)); }
+.expense-modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 18px; background: rgb(12 35 45 / .48); }.expense-modal { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; width: min(100%, 560px); padding: 22px; border: 1px solid color-mix(in oklab, var(--ocean-deep) 18%, transparent); border-radius: 20px; background: var(--label); box-shadow: 0 20px 50px rgb(0 0 0 / .22); }.modal-heading, .modal-actions, .modal-note, .expense-modal .expenses-error { grid-column: 1 / -1; }.modal-heading { display: flex; justify-content: space-between; gap: 12px; }.modal-heading button { width: 30px; height: 30px; border: 0; border-radius: 50%; color: var(--label-ink); background: color-mix(in oklab, var(--ocean-deep) 10%, transparent); font-size: 20px; cursor: pointer; }.expense-modal .expenses-error { margin: 0; }.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }.modal-actions button { min-height: 38px; padding: 0 13px; border: 0; border-radius: 9px; color: var(--label); background: var(--ocean-deep); font: 700 12px var(--font-sans); cursor: pointer; }.modal-actions button:disabled { opacity: .6; cursor: not-allowed; }.modal-actions .secondary-button { color: var(--label-ink); background: transparent; border: 1px solid color-mix(in oklab, var(--ocean-deep) 25%, transparent); }.modal-actions .delete-button { margin-right: auto; color: #a13d30; background: color-mix(in oklab, #d0463a 10%, transparent); }
+@media (max-width: 860px) { .expense-filters { grid-template-columns: repeat(2, 1fr); }.clear-month { grid-column: span 2; }.expense-stats, .chart-content { grid-template-columns: 1fr; } } @media (max-width: 480px) { .expense-filters, .expense-modal { grid-template-columns: 1fr; }.clear-month { grid-column: auto; }.expenses-page { padding-inline: 14px; }.expense-stats strong { font-size: 23px; }.modal-actions { flex-wrap: wrap; }.modal-actions .delete-button { margin-right: 0; } }
 </style>
